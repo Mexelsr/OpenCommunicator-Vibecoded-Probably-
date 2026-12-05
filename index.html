@@ -7,58 +7,94 @@
 <meta name="description" content="A clean, browser-based communicator feed with posts, threaded comments, emoji reactions, search, filtering, and light/dark themes." />
 <meta property="og:title" content="Open Communicator" />
 <meta property="og:description" content="A clean, browser-based communicator feed with posts, threaded comments, emoji reactions, search, filtering, and light/dark themes." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="main.css" />
 </head>
 <body>
 
-<header>
-  <div class="header-inner">
-    <div class="logo"><span class="logo-mark">💬</span><span class="logo-text">open communicator</span></div>
-    <div class="header-right">
-      <button class="icon-btn header-btn" id="helpBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">⌨️</button>
-      <button class="icon-btn header-btn" id="themeBtn" title="Theme" aria-label="Change theme">🌓</button>
-      <div class="user-box">
-        <span>Posting as <strong id="currentUser"></strong></span>
-        <button class="btn-link" id="changeUser">Switch</button>
-      </div>
+<div class="site-shell">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <svg class="brand-mark" viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+        <rect x="0" y="0" width="17" height="17" rx="3" fill="#b8e0d2" />
+        <rect x="19" y="0" width="17" height="17" rx="3" fill="#182026" />
+        <rect x="0" y="19" width="17" height="17" rx="3" fill="#e5e9f0" />
+        <rect x="19" y="19" width="17" height="17" rx="3" fill="#d92b4b" />
+        <circle cx="18" cy="18" r="6.5" fill="#19b5bc" />
+        <circle cx="16.5" cy="16.5" r="2" fill="#ffffff" />
+      </svg>
+      <span class="brand-name">Open Communicator</span>
     </div>
-  </div>
-</header>
 
-<main>
-  <section class="card composer">
-    <div class="composer-row">
-      <div id="composerAvatar"></div>
-      <textarea id="postInput" rows="1" placeholder="What's on your mind? Use #tags and @mentions" aria-label="Write a post"></textarea>
+    <div class="topbar-meta">
+      <span class="user-status">Posting as <strong id="currentUser"></strong></span>
+      <button class="text-action" id="changeUser">Switch</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button class="text-action" id="themeBtn" title="Theme" aria-label="Change theme">🌓 Theme</button>
+      <span class="sep" aria-hidden="true">·</span>
+      <button class="text-action" id="helpBtn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">Shortcuts</button>
     </div>
-    <div class="composer-actions">
-      <span class="char-count" id="charCount"></span>
-      <button class="btn-primary" id="postBtn" disabled>Post</button>
-    </div>
-  </section>
+  </header>
 
-  <section class="card toolbar" aria-label="Search and filter posts">
-    <div class="search">
-      <span class="search-icon" aria-hidden="true">🔍</span>
-      <input id="searchInput" type="search" placeholder="Search posts, people or #tags   ( / )" aria-label="Search posts" />
+  <nav class="subnav" aria-label="Feed navigation">
+    <div class="tabs" id="filterTabs" role="tablist">
+      <button class="tab active" data-filter="all" role="tab">All Posts</button>
+      <button class="tab" data-filter="mine" role="tab">My Posts</button>
+      <button class="tab" data-filter="saved" role="tab">Saved</button>
     </div>
-    <div class="toolbar-row">
-      <div class="tabs" id="filterTabs" role="tablist">
-        <button class="tab active" data-filter="all" role="tab">All</button>
-        <button class="tab" data-filter="mine" role="tab">My posts</button>
-        <button class="tab" data-filter="saved" role="tab">🔖 Saved</button>
-      </div>
+    <div class="subnav-right">
+      <label class="sort-label" for="sortSelect">Sort:</label>
       <select id="sortSelect" class="sort-select" aria-label="Sort posts">
-        <option value="newest">🕒 Newest</option>
-        <option value="top">🔥 Most reactions</option>
-        <option value="discussed">💬 Most discussed</option>
+        <option value="newest">Newest</option>
+        <option value="top">Most reactions</option>
+        <option value="discussed">Most discussed</option>
       </select>
     </div>
+  </nav>
+
+  <section class="page-head">
+    <div class="page-head-copy">
+      <h1>Community Discussion Feed</h1>
+      <p>Share updates with #tags and @mentions, reply in threads, and react across connected devices.</p>
+    </div>
+    <div class="page-head-actions">
+      <div class="page-head-counter" id="feedCounter">0 posts</div>
+      <div class="page-head-buttons">
+        <button class="btn-blue" id="clearAllBtn" type="button">Reset Filters</button>
+        <button class="btn-green" id="focusComposerBtn" type="button">New Post +</button>
+      </div>
+    </div>
   </section>
 
-  <div id="feedInfo" class="feed-info"></div>
-  <section id="feed"></section>
-</main>
+  <div class="grid-layout">
+    <aside class="sidebar sidebar-left" id="leftSidebar" aria-label="Topics and contributors"></aside>
+
+    <main class="main-column">
+      <section class="composer-box">
+        <div class="composer-row">
+          <div id="composerAvatar"></div>
+          <textarea id="postInput" rows="2" placeholder="Write an update… Use #tags and @mentions" aria-label="Write a post"></textarea>
+        </div>
+        <div class="composer-actions">
+          <span class="composer-hint">Ctrl + Enter to publish</span>
+          <span class="char-count" id="charCount"></span>
+          <button class="btn-green" id="postBtn" disabled>Publish Post</button>
+        </div>
+      </section>
+
+      <section class="search-bar" aria-label="Search posts">
+        <input id="searchInput" type="search" placeholder="Search posts, contributors, or #tags (press /)" aria-label="Search posts" />
+      </section>
+
+      <div id="feedInfo" class="feed-info"></div>
+      <section id="feed"></section>
+    </main>
+
+    <aside class="sidebar sidebar-right" id="rightSidebar" aria-label="Activity and guide"></aside>
+  </div>
+</div>
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
 

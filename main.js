@@ -431,13 +431,13 @@ function askName() {
 
 const themeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 let themePref = localStorage.getItem(THEME_KEY) || "auto";
-const THEME_ICONS = { auto: "🌓", light: "☀️", dark: "🌙" };
+const THEME_LABELS = { auto: "🌓 Auto", light: "☀️ Light", dark: "🌙 Dark" };
 
 function applyTheme() {
   const dark = themePref === "dark" || (themePref === "auto" && themeMedia.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   const btn = $("#themeBtn");
-  btn.textContent = THEME_ICONS[themePref];
+  btn.textContent = THEME_LABELS[themePref];
   btn.title = `Theme: ${themePref} (click to change)`;
 }
 
@@ -643,7 +643,7 @@ function setQuery(q) {
   ui.query = q;
   $("#searchInput").value = q;
   render();
-  $(".toolbar").scrollIntoView({ behavior: "smooth", block: "start" });
+  $(".search-bar")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 function setFilter(f) {
@@ -924,7 +924,165 @@ function renderFeedInfo(count) {
   );
 }
 
+function collectStats() {
+  const tagCounts = new Map();
+  const authorCounts = new Map();
+  const rxCounts = { like: 0, love: 0, haha: 0, wow: 0, sad: 0, angry: 0 };
+  let totalComments = 0;
+  let totalReactions = 0;
+  let savedMine = 0;
+
+  for (const p of posts) {
+    authorCounts.set(p.author, (authorCounts.get(p.author) || 0) + 1);
+    if (p.savedBy.includes(currentUser)) savedMine++;
+    totalComments += countComments(p.comments);
+    for (const m of p.text.matchAll(/#[\p{L}\p{N}_]+/gu)) {
+      const tag = m[0].toLowerCase();
+      tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    }
+    const countRx = (item) => {
+      for (const t of Object.values(item.reactions || {})) {
+        if (t in rxCounts) rxCounts[t]++;
+        totalReactions++;
+      }
+      for (const c of childrenOf(item)) countRx(c);
+    };
+    countRx(p);
+  }
+
+  return { tagCounts, authorCounts, rxCounts, totalComments, totalReactions, savedMine };
+}
+
+function renderSidebars(stats) {
+  const left = $("#leftSidebar");
+  const right = $("#rightSidebar");
+  if (!left || !right) return;
+
+  const topTags = [...stats.tagCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5);
+
+  const popularPosts = [...posts]
+    .sort((a, b) => Object.keys(b.reactions).length - Object.keys(a.reactions).length || b.createdAt - a.createdAt)
+    .slice(0, 3);
+
+  const topAuthors = [...stats.authorCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 4);
+
+  left.replaceChildren(
+    el("div", { class: "sidebar-section" },
+      el("h2", { class: "sidebar-title" }, "Topics & Tags"),
+      topTags.length
+        ? el("ul", { class: "bullet-list" },
+            topTags.map(([tag, n]) =>
+              el("li", {},
+                el("span", { class: "bullet-item-label" },
+                  el("button", { class: "bullet-link", onclick: () => setQuery(tag) }, tag)
+                ),
+                el("span", { class: "bullet-count" }, String(n))
+              )
+            )
+          )
+        : el("p", { class: "sidebar-empty" }, "Add #tags to posts to group topics here."),
+      el("h3", { class: "sidebar-sub" }, "Popular Posts"),
+      popularPosts.length
+        ? el("ol", { class: "numbered-list" },
+            popularPosts.map((p, idx) =>
+              el("li", {},
+                el("span", { class: "num-badge" }, String(idx + 1)),
+                el("button", {
+                  class: "num-btn",
+                  title: p.text,
+                  onclick: () => {
+                    const card = $(`[data-id="${CSS.escape(p.id)}"]`);
+                    if (card) card.scrollIntoView({ behavior: "smooth", block: "center" });
+                    else setQuery(p.author);
+                  },
+                }, `${p.author}: ${p.text.slice(0, 68)}${p.text.length > 68 ? "…" : ""}`)
+              )
+            )
+          )
+        : el("p", { class: "sidebar-empty" }, "No posts published yet.")
+    ),
+    el("div", { class: "sidebar-section" },
+      el("h3", { class: "sidebar-sub" }, "Active Contributors"),
+      topAuthors.length
+        ? el("div", { class: "tile-grid" },
+            topAuthors.map(([name, count]) =>
+              el("button", {
+                class: "tile-card tile-amber",
+                title: `Filter posts by ${name}`,
+                onclick: () => setQuery(name),
+              },
+                el("span", { class: "tile-primary" }, name),
+                el("span", { class: "tile-secondary" }, plural(count, "post"))
+              )
+            )
+          )
+        : el("p", { class: "sidebar-empty" }, "Contributors appear once posts are shared.")
+    )
+  );
+
+  const rxTiles = Object.entries(REACTIONS)
+    .sort((a, b) => stats.rxCounts[b[0]] - stats.rxCounts[a[0]])
+    .slice(0, 4);
+
+  right.replaceChildren(
+    el("div", { class: "sidebar-section" },
+      el("h2", { class: "sidebar-title" }, "Community Pulse"),
+      el("ul", { class: "bullet-list" },
+        el("li", {},
+          el("span", { class: "bullet-item-label" }, "Total posts"),
+          el("span", { class: "bullet-count" }, String(posts.length))
+        ),
+        el("li", {},
+          el("span", { class: "bullet-item-label" }, "Comments & replies"),
+          el("span", { class: "bullet-count" }, String(stats.totalComments))
+        ),
+        el("li", {},
+          el("span", { class: "bullet-item-label" }, "Total reactions"),
+          el("span", { class: "bullet-count" }, String(stats.totalReactions))
+        ),
+        el("li", {},
+          el("span", { class: "bullet-item-label" },
+            el("button", { class: "bullet-link", onclick: () => setFilter("saved") }, "Saved by you")
+          ),
+          el("span", { class: "bullet-count" }, String(stats.savedMine))
+        )
+      ),
+      el("h3", { class: "sidebar-sub" }, "Quick Tips"),
+      el("ol", { class: "numbered-list" },
+        el("li", {}, el("span", { class: "num-badge" }, "1"), el("span", {}, "Press N to start a new post")),
+        el("li", {}, el("span", { class: "num-badge" }, "2"), el("span", {}, "Press / to search posts or #tags")),
+        el("li", {}, el("span", { class: "num-badge" }, "3"), el("span", {}, "Double-click any post to ❤️ it"))
+      )
+    ),
+    el("div", { class: "sidebar-section" },
+      el("h3", { class: "sidebar-sub" }, "Reaction Breakdown"),
+      el("div", { class: "tile-grid" },
+        rxTiles.map(([key, rx]) =>
+          el("button", {
+            class: "tile-card tile-coral",
+            title: "Sort by most reactions",
+            onclick: () => {
+              ui.sort = "top";
+              const sel = $("#sortSelect");
+              if (sel) sel.value = "top";
+              render();
+            },
+          },
+            el("span", { class: "tile-primary" }, `${rx.emoji} ${rx.label}`),
+            el("span", { class: "tile-secondary" }, String(stats.rxCounts[key]))
+          )
+        )
+      )
+    )
+  );
+}
+
 function render() {
+  lastSyncedJson = JSON.stringify(posts);
   const feed = $("#feed");
 
   const active = document.activeElement;
@@ -937,6 +1095,14 @@ function render() {
   const list = visiblePosts();
   feed.replaceChildren(...(list.length ? list.map(renderPost) : [emptyState()]));
   renderFeedInfo(list.length);
+
+  const stats = collectStats();
+  renderSidebars(stats);
+
+  const counter = $("#feedCounter");
+  if (counter) {
+    counter.textContent = `${plural(posts.length, "post")} · ${plural(stats.authorCounts.size, "contributor")}`;
+  }
 
   $("#currentUser").textContent = currentUser;
   $("#composerAvatar").replaceChildren(avatar(currentUser || "?"));
@@ -1009,6 +1175,16 @@ $("#sortSelect").addEventListener("change", (e) => {
 $("#changeUser").addEventListener("click", askName);
 $("#themeBtn").addEventListener("click", cycleTheme);
 $("#helpBtn").addEventListener("click", showShortcuts);
+$("#clearAllBtn")?.addEventListener("click", () => {
+  ui.sort = "newest";
+  $("#sortSelect").value = "newest";
+  clearFilters();
+  toast("Filters reset", { duration: 1800 });
+});
+$("#focusComposerBtn")?.addEventListener("click", () => {
+  postInput.scrollIntoView({ behavior: "smooth", block: "center" });
+  postInput.focus();
+});
 
 document.addEventListener("pointerdown", (e) => {
   if (!e.target.closest(".react-wrap")) closePickers();
