@@ -1,13 +1,17 @@
 import express from "express";
 import fs from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, "data");
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DATA_DIR = IS_VERCEL
+  ? path.join(os.tmpdir(), "open-communicator")
+  : path.resolve(__dirname, "data");
 const DATA_FILE = path.resolve(DATA_DIR, "posts.json");
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -155,14 +159,11 @@ const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "64kb" }));
 
-const httpServer = http.createServer(app);
-const wss = new WebSocketServer({
-  server: httpServer,
-  path: "/ws",
-  maxPayload: 64 * 1024,
-});
+let httpServer = null;
+let wss = null;
 
 function broadcast(payload) {
+  if (!wss) return;
   const msg = JSON.stringify(payload);
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) {
@@ -171,26 +172,35 @@ function broadcast(payload) {
   }
 }
 
-wss.on("connection", (ws) => {
-  ws.isAlive = true;
-  ws.on("pong", () => {
-    ws.isAlive = true;
+if (!IS_VERCEL) {
+  httpServer = http.createServer(app);
+  wss = new WebSocketServer({
+    server: httpServer,
+    path: "/ws",
+    maxPayload: 64 * 1024,
   });
-  ws.send(JSON.stringify({ type: "sync:full", posts }));
-});
 
-const heartbeat = setInterval(() => {
-  for (const ws of wss.clients) {
-    if (ws.isAlive === false) {
-      ws.terminate();
-      continue;
+  wss.on("connection", (ws) => {
+    ws.isAlive = true;
+    ws.on("pong", () => {
+      ws.isAlive = true;
+    });
+    ws.send(JSON.stringify({ type: "sync:full", posts }));
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
     }
-    ws.isAlive = false;
-    ws.ping();
-  }
-}, 30_000);
+  }, 30_000);
 
-wss.on("close", () => clearInterval(heartbeat));
+  wss.on("close", () => clearInterval(heartbeat));
+}
 
 app.get("/api/posts", (_req, res) => {
   res.json({ posts });
@@ -434,6 +444,10 @@ app.use((_req, res) => {
 });
 
 await loadPostsFromDisk();
-httpServer.listen(PORT, "0.0.0.0", () => {
-  console.log(`Open Communicator listening on http://0.0.0.0:${PORT}`);
-});
+if (!IS_VERCEL && httpServer) {
+  httpServer.listen(PORT, "0.0.0.0", () => {
+    console.log(`Open Communicator listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+export default app;

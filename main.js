@@ -119,17 +119,24 @@ function applyPostSaved(id, user, saved) {
   return true;
 }
 
+let lastSyncedJson = "";
+
 async function syncPosts() {
   try {
     const data = await api("/api/posts");
-    posts = normalizePosts(data.posts);
+    let nextPosts = normalizePosts(data.posts);
     const legacy = loadLegacyLocalPosts();
-    if (posts.length === 0 && legacy.length > 0) {
+    if (nextPosts.length === 0 && legacy.length > 0) {
       const migrated = await api("/api/posts/migrate", "POST", { posts: legacy });
-      posts = normalizePosts(migrated.posts);
+      nextPosts = normalizePosts(migrated.posts);
     }
     localStorage.setItem(MIGRATED_KEY, "1");
-    render();
+    const serialized = JSON.stringify(nextPosts);
+    if (serialized !== lastSyncedJson) {
+      lastSyncedJson = serialized;
+      posts = nextPosts;
+      render();
+    }
   } catch (err) {
     console.warn("Could not sync posts:", err);
   }
@@ -138,6 +145,22 @@ async function syncPosts() {
 let socket = null;
 let reconnectAttempt = 0;
 let reconnectTimer = null;
+let pollTimer = null;
+let wsEverOpened = false;
+let wsFailures = 0;
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(() => {
+    if (!document.hidden) syncPosts();
+  }, 4000);
+}
+
+function stopPolling() {
+  if (!pollTimer) return;
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
 
 function connectWebSocket() {
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -148,7 +171,10 @@ function connectWebSocket() {
 
   socket.addEventListener("open", () => {
     const wasReconnect = reconnectAttempt > 0;
+    wsEverOpened = true;
+    wsFailures = 0;
     reconnectAttempt = 0;
+    stopPolling();
     if (wasReconnect) syncPosts();
   });
 
@@ -176,11 +202,19 @@ function connectWebSocket() {
     } else if (msg.type === "post:saved") {
       changed = applyPostSaved(msg.id, msg.user, msg.saved);
     }
-    if (changed) render();
+    if (changed) {
+      lastSyncedJson = JSON.stringify(posts);
+      render();
+    }
   });
 
   socket.addEventListener("close", () => {
     socket = null;
+    startPolling();
+    if (!wsEverOpened) {
+      wsFailures++;
+      if (wsFailures >= 3) return;
+    }
     clearTimeout(reconnectTimer);
     const delays = [1000, 2000, 5000, 10000];
     const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
