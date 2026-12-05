@@ -1,0 +1,5 @@
+{
+  "name": "Open Communicator",
+  "description": "A clean, browser-based communicator feed with posts, threaded comments, emoji reactions, search, filtering, and light/dark themes.",
+  "requestFramePermissions": []
+}

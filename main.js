@@ -19,7 +19,9 @@ const REACTIONS = {
   angry: { emoji: "😡", label: "Angry", color: "#e9710f" },
 };
 
-let posts = load();
+const MIGRATED_KEY = "oc_migrated_v1";
+
+let posts = [];
 let currentUser = localStorage.getItem(USER_KEY) || "";
 
 const ui = {
@@ -35,27 +37,157 @@ const ui = {
   popId: null,
 };
 
-function load() {
+function normalizePosts(list) {
+  if (!Array.isArray(list)) return [];
+  for (const p of list) {
+    p.reactions ||= {};
+    p.comments ||= [];
+    p.savedBy ||= [];
+  }
+  return list;
+}
+
+function loadLegacyLocalPosts() {
   try {
+    if (localStorage.getItem(MIGRATED_KEY)) return [];
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
-    for (const p of data) {
-      p.reactions ||= {};
-      p.comments ||= [];
-      p.savedBy ||= [];
-    }
-    return data;
+    return Array.isArray(data) ? normalizePosts(data) : [];
   } catch {
     return [];
   }
 }
 
-function save() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(posts));
+async function api(url, method = "GET", body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
 }
 
-window.addEventListener("storage", (e) => {
-  if (e.key === STORAGE_KEY) { posts = load(); render(); }
-});
+function applyPostCreated(post) {
+  if (!post || posts.some((p) => p.id === post.id)) return false;
+  normalizePosts([post]);
+  posts.unshift(post);
+  return true;
+}
+
+function applyCommentCreated(targetId, comment) {
+  if (!comment || findById(comment.id)) return false;
+  const found = findById(targetId);
+  if (!found) return false;
+  comment.reactions ||= {};
+  comment.replies ||= [];
+  childrenOf(found.item).push(comment);
+  return true;
+}
+
+function applyItemUpdated(id, text, edited) {
+  const found = findById(id);
+  if (!found) return false;
+  found.item.text = text;
+  if (edited) found.item.edited = true;
+  return true;
+}
+
+function applyItemDeleted(id) {
+  const found = findById(id);
+  if (!found) return false;
+  found.parentList.splice(found.parentList.indexOf(found.item), 1);
+  if (ui.editingId === id) ui.editingId = null;
+  return true;
+}
+
+function applyItemReacted(id, user, reaction) {
+  const found = findById(id);
+  if (!found) return false;
+  if (reaction) found.item.reactions[user] = reaction;
+  else delete found.item.reactions[user];
+  return true;
+}
+
+function applyPostSaved(id, user, saved) {
+  const p = posts.find((post) => post.id === id);
+  if (!p) return false;
+  const i = p.savedBy.indexOf(user);
+  if (saved && i < 0) p.savedBy.push(user);
+  else if (!saved && i >= 0) p.savedBy.splice(i, 1);
+  return true;
+}
+
+async function syncPosts() {
+  try {
+    const data = await api("/api/posts");
+    posts = normalizePosts(data.posts);
+    const legacy = loadLegacyLocalPosts();
+    if (posts.length === 0 && legacy.length > 0) {
+      const migrated = await api("/api/posts/migrate", "POST", { posts: legacy });
+      posts = normalizePosts(migrated.posts);
+    }
+    localStorage.setItem(MIGRATED_KEY, "1");
+    render();
+  } catch (err) {
+    console.warn("Could not sync posts:", err);
+  }
+}
+
+let socket = null;
+let reconnectAttempt = 0;
+let reconnectTimer = null;
+
+function connectWebSocket() {
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+  socket.addEventListener("open", () => {
+    const wasReconnect = reconnectAttempt > 0;
+    reconnectAttempt = 0;
+    if (wasReconnect) syncPosts();
+  });
+
+  socket.addEventListener("message", (event) => {
+    let msg;
+    try {
+      msg = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    let changed = false;
+    if (msg.type === "sync:full" && Array.isArray(msg.posts)) {
+      posts = normalizePosts(msg.posts);
+      changed = true;
+    } else if (msg.type === "post:created") {
+      changed = applyPostCreated(msg.post);
+    } else if (msg.type === "comment:created") {
+      changed = applyCommentCreated(msg.targetId, msg.comment);
+    } else if (msg.type === "item:updated") {
+      changed = applyItemUpdated(msg.id, msg.text, msg.edited);
+    } else if (msg.type === "item:deleted") {
+      changed = applyItemDeleted(msg.id);
+    } else if (msg.type === "item:reacted") {
+      changed = applyItemReacted(msg.id, msg.user, msg.reaction);
+    } else if (msg.type === "post:saved") {
+      changed = applyPostSaved(msg.id, msg.user, msg.saved);
+    }
+    if (changed) render();
+  });
+
+  socket.addEventListener("close", () => {
+    socket = null;
+    clearTimeout(reconnectTimer);
+    const delays = [1000, 2000, 5000, 10000];
+    const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
+    reconnectAttempt++;
+    reconnectTimer = setTimeout(connectWebSocket, delay);
+  });
+}
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -283,48 +415,69 @@ function cycleTheme() {
 }
 themeMedia.addEventListener("change", applyTheme);
 
-function createPost(text) {
-  posts.unshift({
-    id: uid(), author: currentUser, text, createdAt: Date.now(),
-    reactions: {}, comments: [], savedBy: [],
-  });
-  if (ui.query || ui.filter === "saved") clearFilters(false);
-  save();
-  render();
-  toast("Post published");
+async function createPost(text) {
+  try {
+    const { post } = await api("/api/posts", "POST", { author: currentUser, text });
+    applyPostCreated(post);
+    if (ui.query || ui.filter === "saved") clearFilters(false);
+    render();
+    toast("Post published");
+    return true;
+  } catch (err) {
+    toast(err.message || "Could not publish post");
+    return false;
+  }
 }
 
-function addComment(targetId, text) {
+async function addComment(targetId, text) {
+  try {
+    const { comment } = await api(`/api/items/${encodeURIComponent(targetId)}/comments`, "POST", {
+      author: currentUser,
+      text,
+    });
+    applyCommentCreated(targetId, comment);
+    ui.openReplyForms.delete(targetId);
+    render();
+    return true;
+  } catch (err) {
+    toast(err.message || "Could not post comment");
+    return false;
+  }
+}
+
+async function toggleReaction(targetId, type) {
   const found = findById(targetId);
   if (!found) return;
-  childrenOf(found.item).push({
-    id: uid(), author: currentUser, text, createdAt: Date.now(),
-    reactions: {}, replies: [],
-  });
-  ui.openReplyForms.delete(targetId);
-  save();
-  render();
+  try {
+    const { reactions } = await api(`/api/items/${encodeURIComponent(targetId)}/reactions`, "POST", {
+      author: currentUser,
+      type,
+    });
+    found.item.reactions = reactions;
+    ui.popId = targetId;
+    render();
+  } catch (err) {
+    toast(err.message || "Could not update reaction");
+  }
 }
 
-function toggleReaction(targetId, type) {
-  const found = findById(targetId);
-  if (!found) return;
-  const r = found.item.reactions;
-  if (r[currentUser] === type) delete r[currentUser];
-  else r[currentUser] = type;
-  ui.popId = targetId;
-  save();
-  render();
-}
-
-function quickLove(id) {
+async function quickLove(id) {
   const item = findById(id)?.item;
   if (!item) return;
   if (item.reactions[currentUser] !== "love") {
-    item.reactions[currentUser] = "love";
-    ui.popId = id;
-    save();
-    render();
+    try {
+      const { reactions } = await api(`/api/items/${encodeURIComponent(id)}/reactions`, "POST", {
+        author: currentUser,
+        type: "love",
+        force: true,
+      });
+      item.reactions = reactions;
+      ui.popId = id;
+      render();
+    } catch (err) {
+      toast(err.message || "Could not react to post");
+      return;
+    }
   }
   const body = $(`[data-id="${CSS.escape(id)}"] .post-body`);
   if (body) {
@@ -334,25 +487,32 @@ function quickLove(id) {
   }
 }
 
-function deleteItem(id) {
+async function deleteItem(id) {
   const found = findById(id);
   if (!found || found.item.author !== currentUser) return;
-  const snapshot = JSON.stringify(posts);
-  const isPost = posts.includes(found.item);
-  found.parentList.splice(found.parentList.indexOf(found.item), 1);
-  if (ui.editingId === id) ui.editingId = null;
-  save();
-  render();
-  toast(isPost ? "Post deleted" : "Comment deleted", {
-    action: "Undo",
-    duration: 6000,
-    onAction: () => {
-      posts = JSON.parse(snapshot);
-      save();
-      render();
-      toast("Restored");
-    },
-  });
+  try {
+    const { isPost, undoToken } = await api(`/api/items/${encodeURIComponent(id)}`, "DELETE", {
+      author: currentUser,
+    });
+    applyItemDeleted(id);
+    render();
+    toast(isPost ? "Post deleted" : "Comment deleted", {
+      action: "Undo",
+      duration: 6000,
+      onAction: async () => {
+        try {
+          const data = await api("/api/undo", "POST", { undoToken, author: currentUser });
+          posts = normalizePosts(data.posts);
+          render();
+          toast("Restored");
+        } catch (err) {
+          toast(err.message || "Could not restore");
+        }
+      },
+    });
+  } catch (err) {
+    toast(err.message || "Could not delete");
+  }
 }
 
 function startEdit(id) {
@@ -364,16 +524,20 @@ function startEdit(id) {
   render();
 }
 
-function saveEdit(id) {
+async function saveEdit(id) {
   const key = "edit-" + id;
   const text = (ui.drafts[key] || "").trim();
   if (!text) { toast("Text can't be empty"); return; }
   const found = findById(id);
   if (found && found.item.text !== text) {
-    found.item.text = text;
-    found.item.edited = true;
-    save();
-    toast("Changes saved");
+    try {
+      await api(`/api/items/${encodeURIComponent(id)}`, "PATCH", { author: currentUser, text });
+      applyItemUpdated(id, text, true);
+      toast("Changes saved");
+    } catch (err) {
+      toast(err.message || "Could not save changes");
+      return;
+    }
   }
   delete ui.drafts[key];
   ui.editingId = null;
@@ -387,19 +551,23 @@ function cancelEdit() {
   render();
 }
 
-function toggleSave(id) {
+async function toggleSave(id) {
   const p = posts.find((p) => p.id === id);
   if (!p) return;
-  const i = p.savedBy.indexOf(currentUser);
-  if (i >= 0) {
-    p.savedBy.splice(i, 1);
-    toast("Removed from saved");
-  } else {
-    p.savedBy.push(currentUser);
-    toast("Post saved", { action: "View saved", onAction: () => setFilter("saved") });
+  try {
+    const { saved } = await api(`/api/posts/${encodeURIComponent(id)}/save`, "POST", {
+      author: currentUser,
+    });
+    applyPostSaved(id, currentUser, saved);
+    if (saved) {
+      toast("Post saved", { action: "View saved", onAction: () => setFilter("saved") });
+    } else {
+      toast("Removed from saved");
+    }
+    render();
+  } catch (err) {
+    toast(err.message || "Could not update saved state");
   }
-  save();
-  render();
 }
 
 async function sharePost(id) {
@@ -574,12 +742,17 @@ function commentForm(targetId, placeholder) {
   });
   return el("form", {
     class: "comment-form",
-    onsubmit: (e) => {
+    onsubmit: async (e) => {
       e.preventDefault();
       const text = input.value.trim();
       if (!text) return;
-      delete ui.drafts[key];
-      addComment(targetId, text);
+      btn.disabled = true;
+      const ok = await addComment(targetId, text);
+      if (ok) {
+        delete ui.drafts[key];
+      } else {
+        btn.disabled = !input.value.trim();
+      }
     },
   }, avatar(currentUser, true), input, btn);
 }
@@ -769,12 +942,17 @@ postInput.addEventListener("input", updateComposer);
 postInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); postBtn.click(); }
 });
-postBtn.addEventListener("click", () => {
+postBtn.addEventListener("click", async () => {
   const text = postInput.value.trim();
   if (!text) return;
-  createPost(text);
-  postInput.value = "";
-  updateComposer();
+  postBtn.disabled = true;
+  const ok = await createPost(text);
+  if (ok) {
+    postInput.value = "";
+    updateComposer();
+  } else {
+    postBtn.disabled = !postInput.value.trim();
+  }
 });
 
 const searchInput = $("#searchInput");
@@ -830,6 +1008,8 @@ document.addEventListener("keydown", (e) => {
 applyTheme();
 updateComposer();
 render();
+syncPosts();
+connectWebSocket();
 if (!currentUser) askName();
 
 setInterval(() => {
